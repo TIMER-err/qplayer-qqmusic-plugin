@@ -561,39 +561,155 @@ function squareDto(entry) {
   };
 }
 
+// Daily picks and radar: adapted from hanson828/qplayer-qqmusic-plugin (MIT).
+function findDailyCard(cards) {
+  for (var i = 0; i < cards.length; i++) {
+    var card = cards[i] || {};
+    var title = String(card.title || "").replace(/\s+/g, "");
+    if (/^[1-9]\d*$/.test(String(card.id || "")) &&
+        /^(每日(?:推荐)?30首|每日推荐|30首日推)$/.test(title)) {
+      return {
+        id: String(card.id),
+        name: String(card.title),
+        description: "根据你的音乐口味每日更新",
+        artworkUrl: secureUrl(card.cover || card.pic || card.logo || ""),
+        trackCount: Number(card.cnt || 0) || 30,
+        playCount: 0,
+        subscribed: false,
+        owned: false
+      };
+    }
+  }
+  return null;
+}
+
+function dailyPlaylistCard() {
+  return musicu({
+    feed: {
+      module: "music.recommend.RecommendFeed",
+      method: "get_recommend_feed",
+      param: { direction: 0, page: 1, v_cache: [], v_uniq: [], s_num: 0 }
+    }
+  }).then(function (body) {
+    var feed = body.feed || {};
+    if (Number(feed.code || 0) !== 0) return null;
+    var shelves = (feed.data || {}).v_shelf || [];
+    for (var i = 0; i < shelves.length; i++) {
+      var shelf = shelves[i] || {};
+      var card = findDailyCard(shelf.v_card || []);
+      if (card) return card;
+      var niches = shelf.v_niche || [];
+      for (var j = 0; j < niches.length; j++) {
+        card = findDailyCard((niches[j] || {}).v_card || []);
+        if (card) return card;
+      }
+    }
+    return null;
+  }).catch(function () { return null; });
+}
+
+var RECOMMENDED_SONGS_LIMIT = 30;
+
+function radarSongs() {
+  var songs = [];
+  var seen = Object.create(null);
+  function loadPage(page) {
+    return musicu({
+      radar: {
+        module: "music.recommend.TrackRelationServer",
+        method: "GetRadarSong",
+        param: { LastToastTime: Date.now(), NeedNum: 149, Page: page, ReqType: 0 }
+      }
+    }).then(function (body) {
+      var radar = body.radar || {};
+      if (Number(radar.code || 0) !== 0) return;
+      var rows = (radar.data || {}).VecSongs || [];
+      var previousCount = songs.length;
+      for (var i = 0; i < rows.length && songs.length < RECOMMENDED_SONGS_LIMIT; i++) {
+        var row = rows[i] || {};
+        var song = songDto(row.Track || row.track || row);
+        if (song.id && !seen[song.id]) {
+          seen[song.id] = true;
+          songs.push(song);
+        }
+      }
+      if (songs.length > previousCount && songs.length < RECOMMENDED_SONGS_LIMIT && page < 3) {
+        return loadPage(page + 1);
+      }
+    }).catch(function () {});
+  }
+  return loadPage(1).then(function () { return songs; });
+}
+
+function hotSongs() {
+  var url = SEARCH_HOST + "/v8/fcg-bin/fcg_v8_toplist_cp.fcg?topid=26&page=detail&type=top"
+    + "&song_begin=0&song_num=" + RECOMMENDED_SONGS_LIMIT
+    + "&format=json&inCharset=utf-8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=1";
+  return httpGetJson(url, REF_BASE, UA_PC).then(function (body) {
+    return songsOf(body.songlist, function (row) { return row && (row.data || row); })
+      .slice(0, RECOMMENDED_SONGS_LIMIT);
+  }).catch(function () { return []; });
+}
+
+function recommendedSongs(uin) {
+  if (!uin) return hotSongs();
+  return radarSongs().then(function (songs) {
+    return songs.length ? songs : hotSongs();
+  });
+}
+
+function hotPlaylists(limit) {
+  return musicu({
+    recomPlaylist: {
+      module: "playlist.HotRecommendServer",
+      method: "get_hot_recommend",
+      param: { async: 1, cmd: 2 }
+    }
+  }).then(function (body) {
+    var data = body.recomPlaylist && body.recomPlaylist.data || {};
+    return (data.v_hot || []).map(playlistDto).filter(function (item) {
+      return item.id && item.name;
+    }).slice(0, limit);
+  }).catch(function () { return []; });
+}
+
+function homePlaylists(uin, limit) {
+  if (!uin) return hotPlaylists(limit);
+  // 歌单广场只接受已登录的请求。
+  return musicu({
+    square: {
+      module: "music.playlist.PlaylistSquare",
+      method: "GetRecommendFeed",
+      param: { cmd: 2, category_id: 10000000, size: Math.min(50, limit) }
+    }
+  }).then(function (body) {
+    var node = body.square || {};
+    if (Number(node.code || 0) !== 0) return null;
+    return ((node.data || {}).List || []).map(squareDto).filter(function (item) {
+      return item.id && item.name;
+    });
+  }).catch(function () { return null; }).then(function (square) {
+    return square && square.length ? square.slice(0, limit) : hotPlaylists(limit);
+  });
+}
+
 function home(args) {
-  var limit = Number(args.limit || 12);
+  var limit = Math.max(1, Math.min(100, Math.floor(Number(args && args.limit) || 12)));
   return requireUin().then(function (uin) {
-    if (!uin) return null;
-    // 未登录时这个模块直接回 1101,所以只在有登录态时用。
-    return musicu({
-      square: {
-        module: "music.playlist.PlaylistSquare",
-        method: "GetRecommendFeed",
-        param: { cmd: 2, category_id: 10000000, size: Math.min(50, Math.max(1, limit)) }
+    if (args && args.operation === "recommendSongs") return recommendedSongs(uin);
+    return Promise.all([
+      recommendedSongs(uin),
+      homePlaylists(uin, limit),
+      uin ? dailyPlaylistCard() : Promise.resolve(null)
+    ]).then(function (results) {
+      var daily = results[2];
+      var playlists = results[1];
+      if (daily) {
+        playlists = [daily].concat(playlists.filter(function (item) {
+          return item.id !== daily.id;
+        })).slice(0, limit);
       }
-    }).then(function (body) {
-      var node = body.square || {};
-      if (Number(node.code || 0) !== 0) return null;
-      var list = ((node.data || {}).List || []).map(squareDto).filter(function (item) {
-        return item.id && item.name;
-      });
-      return list.length ? list : null;
-    }, function () { return null; });
-  }).then(function (square) {
-    if (square) return { songs: [], playlists: square.slice(0, limit) };
-    // 退回匿名可用的热门推荐。它不带歌曲数,宿主会显示为「暂无歌曲」,只在
-    // 未登录或广场接口异常时才走到这里。
-    return musicu({
-      recomPlaylist: {
-        module: "playlist.HotRecommendServer",
-        method: "get_hot_recommend",
-        param: { async: 1, cmd: 2 }
-      }
-    }).then(function (body) {
-      var data = body.recomPlaylist && body.recomPlaylist.data || {};
-      var list = (data.v_hot || []).map(playlistDto);
-      return { songs: [], playlists: list.slice(0, limit) };
+      return { songs: results[0], playlists: playlists };
     });
   });
 }

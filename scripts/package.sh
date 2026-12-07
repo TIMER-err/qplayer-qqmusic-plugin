@@ -6,7 +6,7 @@ stage_dir=$(mktemp -d)
 trap 'rm -rf "$stage_dir"' EXIT
 mkdir -p "$stage_dir/META-INF" "$project_dir/dist"
 
-cp "$project_dir/plugin.json" "$stage_dir/plugin.json"
+cp "$project_dir/plugin.json" "$project_dir/LICENSE" "$stage_dir/"
 for directory in src ui assets; do
   if [[ -d "$project_dir/$directory" ]]; then
     cp -R "$project_dir/$directory" "$stage_dir/$directory"

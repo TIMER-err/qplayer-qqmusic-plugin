@@ -18,7 +18,7 @@ responsible for complying with the service terms and local law.
 | `songDetails` | details by songmid |
 | `playlistDetails` | playlist details and tracks, paged; private playlists need login |
 | `artistDetails` / `albumDetails` | artist and album details |
-| `home` | recommended playlists; uses `PlaylistSquare/GetRecommendFeed` when signed in |
+| `home` | recommended playlists and songs; sign in for Daily 30 and personalised Radar recommendations |
 | `userPlaylists` | own playlists (including Favourites) and followed playlists |
 | `like` | read and update the Favourites list |
 | `playlistMutation` | create/delete playlists, add/remove songs, follow/unfollow |

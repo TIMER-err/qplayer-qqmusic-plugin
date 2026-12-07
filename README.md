@@ -17,7 +17,7 @@ QPlayer 核心之外。
 | `songDetails` | 按 songmid 获取详情 |
 | `playlistDetails` | 歌单详情与曲目，分页拉取，私密歌单需登录 |
 | `artistDetails` / `albumDetails` | 歌手与专辑详情 |
-| `home` | 推荐歌单，登录后使用 `PlaylistSquare/GetRecommendFeed` |
+| `home` | 推荐歌单和歌曲，登录后显示「每日 30 首」和雷达推荐 |
 | `userPlaylists` | 自建歌单（含「我喜欢」）与收藏的歌单 |
 | `like` | 「我喜欢」的读取与增删 |
 | `playlistMutation` | 新建/删除歌单、增删歌曲、收藏/取消收藏歌单 |
