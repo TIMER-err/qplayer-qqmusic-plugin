@@ -62,7 +62,7 @@ function versionKey(name) {
     if (/^(feat\.?|ft\.?|featuring|with)\s/.test(value)) return;
     value = value.replace(/[\s._-]+/g, "");
     if (!value || /^(remastered?|explicit|clean|hq|高音质|高音質|完整版本)$/.test(value)) return;
-    extras.push(value);
+    extras.push(value === "live版" ? "live" : value);
   }
   text(name).replace(/[（(【\[]([^）)】\]]*)[）)】\]]/g, function (_, inner) {
     add(inner);
@@ -341,10 +341,11 @@ function resolve(options) {
       if (!name) return null;
       var wantMs = Number(song.durationMs || 0);
       var keyword = artist ? name + "-" + artist : name;
+      var recordingTitle = song.recordingTitle || name;
       return firstUrl([
-        function () { return bodian(keyword, name, artist, wantMs); },
-        function () { return kuwo(keyword, name, artist, wantMs); },
-        function () { return gdstudio(keyword, name, artist, wantMs); }
+        function () { return bodian(keyword, recordingTitle, artist, wantMs); },
+        function () { return kuwo(keyword, recordingTitle, artist, wantMs); },
+        function () { return gdstudio(keyword, recordingTitle, artist, wantMs); }
       ]);
     }, function () { return null; });
   }).then(function (url) {

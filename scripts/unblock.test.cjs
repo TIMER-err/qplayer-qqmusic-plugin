@@ -70,6 +70,74 @@ test("release labels are harmless but different songs, singers and durations are
   assert.equal(pick(context, [{...candidates[1], DURATION: "200"}]), null);
 });
 
+test("Live and Live版 identify the same recording version without matching backing tracks", () => {
+  const context = load();
+  const artist = "杨宗纬&姚晓棠";
+  const match = name => context.isMatch(name, artist, "别错过 (Live)", artist, 178000, 178000);
+  assert.equal(match("别错过 (Live版)"), true);
+  assert.equal(match("别错过 (Live|伴奏)"), false);
+  assert.equal(match("别错过 (Live DJ版)"), false);
+  assert.equal(match("别错过"), false);
+});
+
+test("QQ fallback matches the full recording title without changing the display title or query", async () => {
+  const mid = "000vFMte49TRy4";
+  const track = {mid, name: "别错过", title: "别错过 (Live)", interval: 178,
+    singer: [{id: 1, name: "杨宗纬"}, {id: 2, name: "姚晓棠"}]};
+  const rows = [
+    {SONGNAME: "别错过 (Live|伴奏)", ARTIST: "杨宗纬&姚晓棠", DURATION: "178", MUSICRID: "MUSIC_624663013"},
+    {SONGNAME: "别错过 (Live)", ARTIST: "杨宗纬&姚晓棠", DURATION: "178", MUSICRID: "MUSIC_624662992"}
+  ];
+  const queries = [];
+  const audioIds = [];
+  const call = async (method, args) => {
+    if (method === "credentials.get") return null;
+    if (method === "storage.get" || method === "notifications.toast") return true;
+    if (method === "crypto.digest") return "test-signature";
+    assert.equal(method, "http.request");
+    const url = new URL(args.url);
+    let body;
+    if (url.hostname === "u.y.qq.com") {
+      const request = JSON.parse(args.body);
+      body = request.req_1 ? {req_1: {data: {midurlinfo: []}}}
+          : {req_0: {data: {track_info: track}}};
+    } else if (url.hostname === "search.kuwo.cn") {
+      queries.push(url.searchParams.get("all"));
+      body = {content: [{}, {musicpage: {abslist: rows}}]};
+    } else if (url.pathname.endsWith("/advert/watch")) {
+      body = {};
+    } else if (url.pathname.endsWith("/audioUrl")) {
+      audioIds.push(url.searchParams.get("musicId"));
+      body = {data: {audioUrl: "https://audio.example/live.mp3"}};
+    } else {
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+    return {status: 200, body: JSON.stringify(body)};
+  };
+  const fallback = load(call);
+  const main = {module: {exports: {}}, qplayer: {call},
+    require: id => id === "./unblock" ? fallback.module.exports : require("../src/qrc.js")};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8"), main);
+  const handlers = main.module.exports.handlers;
+  const [song] = await handlers.songDetails({ids: [mid]});
+  assert.equal(song.title, "别错过");
+  assert.equal(song.recordingTitle, undefined);
+  const stream = await handlers.resolveStream({id: mid});
+  assert.equal(stream.url, "https://audio.example/live.mp3");
+  assert.deepEqual(queries, ["别错过-杨宗纬 姚晓棠"]);
+  assert.deepEqual(audioIds, ["624662992"]);
+});
+
+test("天空之城 matches the 94-second piano recording, not the music box or bare-title candidate", () => {
+  const context = load();
+  const artist = "纯音乐";
+  const title = "天空之城 (钢琴版)";
+  const match = (name, duration) => context.isMatch(name, artist, title, artist, 94000, duration);
+  assert.equal(match(title, 94000), true);
+  assert.equal(match("天空之城 (八音盒版)", 47000), false);
+  assert.equal(match("天空之城", 0), false);
+});
+
 test("resolve uses original RID throughout the fallback request chain", async () => {
   const urls = [];
   const context = load(async (method, args) => {

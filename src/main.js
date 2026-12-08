@@ -523,7 +523,7 @@ function searchSongs(args) {
   });
 }
 
-function songDetails(args) {
+function songDetails(args, includeRecordingTitle) {
   var mids = (args.ids || []).filter(Boolean);
   if (!mids.length) return Promise.resolve([]);
   var entries = {};
@@ -538,7 +538,13 @@ function songDetails(args) {
     var out = [];
     mids.forEach(function (mid, index) {
       var data = body["req_" + index] && body["req_" + index].data;
-      if (data && data.track_info) out.push(songDto(data.track_info));
+      if (data && data.track_info) {
+        var track = data.track_info;
+        var song = songDto(track);
+        // 换源需要完整录音标题（例如「别错过 (Live)」）；不改变宿主显示的歌名。
+        if (includeRecordingTitle) song.recordingTitle = track.title || song.title;
+        out.push(song);
+      }
     });
     return out;
   });
@@ -1472,7 +1478,7 @@ function resolveStream(args) {
     // 官方拿不到 purl(会员歌/无版权/未登录)时先试音源解锁,它关掉或没命中才报错。
     return unblock.resolve({
       songId: mid,
-      songDetails: function () { return songDetails({ ids: [mid] }); }
+      songDetails: function () { return songDetails({ ids: [mid] }, true); }
     }).then(function (stream) {
       if (stream) return stream;
       return loadCookies().then(function (cookies) {
