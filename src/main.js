@@ -1478,6 +1478,7 @@ function resolveStream(args) {
     // 官方拿不到 purl(会员歌/无版权/未登录)时先试音源解锁,它关掉或没命中才报错。
     return unblock.resolve({
       songId: mid,
+      quality: args.quality,
       songDetails: function () { return songDetails({ ids: [mid] }, true); }
     }).then(function (stream) {
       if (stream) return stream;
