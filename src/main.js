@@ -1558,14 +1558,29 @@ function decodeBase64Utf8(input) {
   return out;
 }
 
+function fromCodePointSafe(cp) {
+  if (!isFinite(cp) || cp < 0 || cp > 0x10FFFF) return "";
+  if (cp >= 0xD800 && cp <= 0xDFFF) return "\uFFFD";
+  if (cp <= 0xFFFF) return String.fromCharCode(cp);
+  var offset = cp - 0x10000;
+  return String.fromCharCode(0xD800 + (offset >> 10), 0xDC00 + (offset & 0x3FF));
+}
+
 function decodeLyricEntities(text) {
   return String(text || "")
-      .replace(/&#(\d+);/g, function (_, code) { return String.fromCharCode(Number(code)); })
-      .replace(/&amp;/g, "&")
+      .replace(/&#x([0-9a-fA-F]+);/g, function (match, hex) {
+        var decoded = fromCodePointSafe(parseInt(hex, 16));
+        return decoded || match;
+      })
+      .replace(/&#(\d+);/g, function (match, dec) {
+        var decoded = fromCodePointSafe(parseInt(dec, 10));
+        return decoded || match;
+      })
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
       .replace(/&quot;/g, "\"")
-      .replace(/&apos;/g, "'");
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, "&");
 }
 
 function decodeLyricField(raw) {
@@ -1602,12 +1617,22 @@ function cleanTranslationLrc(raw) {
   return timedCount > 0 ? kept.join("\n") : "";
 }
 
+function isValidDecodedLyric(text) {
+  var s = String(text || "");
+  if (!s || !s.replace(/\s+/g, "")) return false;
+  if (s.indexOf("\uFFFD") >= 0) return false;
+  if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(s)) return false;
+  return s.indexOf("[") >= 0;
+}
+
 function buildLyricAssets(lyricText, transText) {
-  var assets = [];
   var lyric = String(lyricText || "");
+  if (!isValidDecodedLyric(lyric)) return { assets: [] };
+  var assets = [{ format: "lrc", role: "original", text: lyric }];
   var trans = cleanTranslationLrc(transText);
-  if (lyric.replace(/\s+/g, "")) assets.push({ format: "lrc", role: "original", text: lyric });
-  if (trans) assets.push({ format: "lrc", role: "translation", text: trans });
+  if (isValidDecodedLyric(trans)) {
+    assets.push({ format: "lrc", role: "translation", text: trans });
+  }
   return { assets: assets };
 }
 
@@ -1623,26 +1648,48 @@ function legacyLyrics(mid) {
   });
 }
 
-function lyrics(args) {
-  var mid = String((args && args.id) || "");
-  if (!mid) return Promise.resolve({ assets: [] });
-  return musicu({
-    lyric: {
-      module: "music.musichallSong.PlayLyricInfo",
-      method: "GetPlayLyricInfo",
-      param: { songMID: mid, trans: 1, roma: 0, qrc: 0, crypt: 0 }
-    }
-  }).then(function (body) {
+function fetchPlayLyricInfo(mid, anonymous) {
+  var lyricReq = {
+    module: "music.musichallSong.PlayLyricInfo",
+    method: "GetPlayLyricInfo",
+    param: { songMID: mid, trans: 1, roma: 0, qrc: 0, crypt: 0 }
+  };
+  var callPromise = anonymous
+      ? httpPostJson(MUSICU, {
+          comm: {
+            cv: 4747474, ct: 24, format: "json", inCharset: "utf-8", outCharset: "utf-8",
+            notice: 0, platform: "yqq.json", needNewCode: 1, uin: "0",
+            g_tk: 5381, g_tk_new_20200303: 5381
+          },
+          lyric: lyricReq
+        }, REF_BASE)
+      : musicu({ lyric: lyricReq });
+  return callPromise.then(function (body) {
     var node = (body && body.lyric) || {};
     var data = node.data || {};
-    var payload = buildLyricAssets(
+    return buildLyricAssets(
       decodeLyricField(data.lyric),
       decodeLyricField(data.trans)
     );
+  });
+}
+
+function lyrics(args) {
+  var mid = String((args && args.id) || "");
+  if (!mid) return Promise.resolve({ assets: [] });
+  return fetchPlayLyricInfo(mid, false).then(function (payload) {
     if (payload.assets.length > 0) return payload;
-    return legacyLyrics(mid);
+    return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
+      return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
+    }, function () {
+      return legacyLyrics(mid);
+    });
   }, function () {
-    return legacyLyrics(mid);
+    return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
+      return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
+    }, function () {
+      return legacyLyrics(mid);
+    });
   });
 }
 
