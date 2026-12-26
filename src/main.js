@@ -1619,10 +1619,17 @@ function cleanTranslationLrc(raw) {
 
 function isValidDecodedLyric(text) {
   var s = String(text || "");
-  if (!s || !s.replace(/\s+/g, "")) return false;
-  if (s.indexOf("\uFFFD") >= 0) return false;
+  if (!s || !/\[\d+:\d+/.test(s)) return false;
   if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(s)) return false;
-  return s.indexOf("[") >= 0;
+  var nonSpace = 0;
+  var bad = 0;
+  for (var i = 0; i < s.length; i++) {
+    var code = s.charCodeAt(i);
+    if (code <= 0x20) continue;
+    nonSpace += 1;
+    if (code === 0xFFFD) bad += 1;
+  }
+  return nonSpace > 0 && bad * 10 <= nonSpace;
 }
 
 function buildLyricAssets(lyricText, transText) {
@@ -1677,18 +1684,27 @@ function fetchPlayLyricInfo(mid, anonymous) {
 function lyrics(args) {
   var mid = String((args && args.id) || "");
   if (!mid) return Promise.resolve({ assets: [] });
-  return fetchPlayLyricInfo(mid, false).then(function (payload) {
-    if (payload.assets.length > 0) return payload;
-    return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
-      return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
+  return loadCookies().then(function (cookies) {
+    if (!musicKey(cookies)) {
+      return fetchPlayLyricInfo(mid, true).then(function (payload) {
+        return payload.assets.length > 0 ? payload : legacyLyrics(mid);
+      }, function () {
+        return legacyLyrics(mid);
+      });
+    }
+    return fetchPlayLyricInfo(mid, false).then(function (payload) {
+      if (payload.assets.length > 0) return payload;
+      return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
+        return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
+      }, function () {
+        return legacyLyrics(mid);
+      });
     }, function () {
-      return legacyLyrics(mid);
-    });
-  }, function () {
-    return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
-      return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
-    }, function () {
-      return legacyLyrics(mid);
+      return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
+        return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
+      }, function () {
+        return legacyLyrics(mid);
+      });
     });
   });
 }
