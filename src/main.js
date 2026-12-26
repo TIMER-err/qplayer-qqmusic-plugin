@@ -1497,16 +1497,215 @@ function resolveStream(args) {
   });
 }
 
-function lyrics(args) {
-  var mid = String(args.id || "");
-  if (!mid) return Promise.resolve({ assets: [] });
-  // 明文 LRC(匿名可用)。QQ 的 QRC 解密结果也只是普通 LRC 的 XML 壳,无逐字时间轴。
+var BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function decodeBase64Utf8(input) {
+  var clean = String(input || "")
+      .replace(/\s+/g, "")
+      .replace(/-/g, "+")
+      .replace(/_/g, "/");
+  if (!clean) return "";
+  var bytes = [];
+  for (var i = 0; i < clean.length; i += 4) {
+    var c1 = BASE64_CHARS.indexOf(clean.charAt(i));
+    var c2 = i + 1 < clean.length ? BASE64_CHARS.indexOf(clean.charAt(i + 1)) : -1;
+    if (c1 < 0 || c2 < 0) break;
+    bytes.push((c1 << 2) | (c2 >> 4));
+    var ch3 = i + 2 < clean.length ? clean.charAt(i + 2) : "=";
+    var c3 = ch3 === "=" ? -1 : BASE64_CHARS.indexOf(ch3);
+    if (c3 >= 0) {
+      bytes.push(((c2 & 15) << 4) | (c3 >> 2));
+      var ch4 = i + 3 < clean.length ? clean.charAt(i + 3) : "=";
+      var c4 = ch4 === "=" ? -1 : BASE64_CHARS.indexOf(ch4);
+      if (c4 >= 0) {
+        bytes.push(((c3 & 3) << 6) | c4);
+      }
+    }
+  }
+  var out = "";
+  var j = 0;
+  while (j < bytes.length) {
+    var b1 = bytes[j];
+    if (b1 < 0x80) {
+      out += String.fromCharCode(b1);
+      j += 1;
+    } else if ((b1 & 0xE0) === 0xC0 && j + 1 < bytes.length && (bytes[j + 1] & 0xC0) === 0x80) {
+      var cp2 = ((b1 & 0x1F) << 6) | (bytes[j + 1] & 0x3F);
+      out += cp2 >= 0x80 ? String.fromCharCode(cp2) : "\uFFFD";
+      j += 2;
+    } else if ((b1 & 0xF0) === 0xE0 && j + 2 < bytes.length
+        && (bytes[j + 1] & 0xC0) === 0x80 && (bytes[j + 2] & 0xC0) === 0x80) {
+      var cp3 = ((b1 & 0x0F) << 12) | ((bytes[j + 1] & 0x3F) << 6) | (bytes[j + 2] & 0x3F);
+      out += (cp3 >= 0x800 && (cp3 < 0xD800 || cp3 > 0xDFFF)) ? String.fromCharCode(cp3) : "\uFFFD";
+      j += 3;
+    } else if ((b1 & 0xF8) === 0xF0 && j + 3 < bytes.length
+        && (bytes[j + 1] & 0xC0) === 0x80 && (bytes[j + 2] & 0xC0) === 0x80
+        && (bytes[j + 3] & 0xC0) === 0x80) {
+      var cp4 = ((b1 & 0x07) << 18) | ((bytes[j + 1] & 0x3F) << 12)
+          | ((bytes[j + 2] & 0x3F) << 6) | (bytes[j + 3] & 0x3F);
+      if (cp4 >= 0x10000 && cp4 <= 0x10FFFF) {
+        var offset = cp4 - 0x10000;
+        out += String.fromCharCode(0xD800 + (offset >> 10), 0xDC00 + (offset & 0x3FF));
+      } else {
+        out += "\uFFFD";
+      }
+      j += 4;
+    } else {
+      out += "\uFFFD";
+      j += 1;
+    }
+  }
+  return out;
+}
+
+function fromCodePointSafe(cp) {
+  if (!isFinite(cp) || cp < 0 || cp > 0x10FFFF) return "";
+  if (cp >= 0xD800 && cp <= 0xDFFF) return "\uFFFD";
+  if (cp <= 0xFFFF) return String.fromCharCode(cp);
+  var offset = cp - 0x10000;
+  return String.fromCharCode(0xD800 + (offset >> 10), 0xDC00 + (offset & 0x3FF));
+}
+
+function decodeLyricEntities(text) {
+  return String(text || "")
+      .replace(/&#x([0-9a-fA-F]+);/g, function (match, hex) {
+        var decoded = fromCodePointSafe(parseInt(hex, 16));
+        return decoded || match;
+      })
+      .replace(/&#(\d+);/g, function (match, dec) {
+        var decoded = fromCodePointSafe(parseInt(dec, 10));
+        return decoded || match;
+      })
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, "\"")
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, "&");
+}
+
+function decodeLyricField(raw) {
+  var text = String(raw || "");
+  if (!text || !text.replace(/\s+/g, "")) return "";
+  if (/^\s*\[/.test(text)) return decodeLyricEntities(text);
+  return decodeLyricEntities(decodeBase64Utf8(text));
+}
+
+function cleanTranslationLrc(raw) {
+  var text = String(raw || "");
+  if (!text) return "";
+  var lines = text.split(/\r\n|\r|\n/);
+  var kept = [];
+  var timedCount = 0;
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].replace(/^\uFEFF/, "").replace(/^\s+|\s+$/g, "");
+    if (!line) continue;
+    var rest = line;
+    var hasTime = false;
+    while (/^\[\d+:\d+(?:[.:]\d+)?\]/.test(rest)) {
+      hasTime = true;
+      rest = rest.replace(/^\[\d+:\d+(?:[.:]\d+)?\]/, "");
+    }
+    if (hasTime) {
+      var body = rest.replace(/^\s+|\s+$/g, "");
+      if (!body || body === "//") continue;
+      timedCount += 1;
+      kept.push(line);
+    } else {
+      kept.push(line);
+    }
+  }
+  return timedCount > 0 ? kept.join("\n") : "";
+}
+
+function isValidDecodedLyric(text) {
+  var s = String(text || "");
+  if (!s || !/\[\d+:\d+/.test(s)) return false;
+  if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(s)) return false;
+  var nonSpace = 0;
+  var bad = 0;
+  for (var i = 0; i < s.length; i++) {
+    var code = s.charCodeAt(i);
+    if (code <= 0x20) continue;
+    nonSpace += 1;
+    if (code === 0xFFFD) bad += 1;
+  }
+  return nonSpace > 0 && bad * 10 <= nonSpace;
+}
+
+function buildLyricAssets(lyricText, transText) {
+  var lyric = String(lyricText || "");
+  if (!isValidDecodedLyric(lyric)) return { assets: [] };
+  var assets = [{ format: "lrc", role: "original", text: lyric }];
+  var trans = cleanTranslationLrc(transText);
+  if (isValidDecodedLyric(trans)) {
+    assets.push({ format: "lrc", role: "translation", text: trans });
+  }
+  return { assets: assets };
+}
+
+function legacyLyrics(mid) {
+  // 旧接口在 2026 年起常返回空 trans,仅作 PlayLyricInfo 无结果或失败时的兜底。
   return httpGetJson(SEARCH_HOST + "/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid="
       + encodeURIComponent(mid) + "&format=json&nobase64=1&g_tk=5381",
       REF_LYRIC, UA_MOBILE).then(function (body) {
-    var raw = body.lyric || "";
-    if (!raw) return { assets: [] };
-    return { assets: [{ format: "lrc", role: "original", text: raw }] };
+    return buildLyricAssets(
+      decodeLyricEntities(body && body.lyric ? body.lyric : ""),
+      decodeLyricEntities(body && body.trans ? body.trans : "")
+    );
+  });
+}
+
+function fetchPlayLyricInfo(mid, anonymous) {
+  var lyricReq = {
+    module: "music.musichallSong.PlayLyricInfo",
+    method: "GetPlayLyricInfo",
+    param: { songMID: mid, trans: 1, roma: 0, qrc: 0, crypt: 0 }
+  };
+  var callPromise = anonymous
+      ? httpPostJson(MUSICU, {
+          comm: {
+            cv: 4747474, ct: 24, format: "json", inCharset: "utf-8", outCharset: "utf-8",
+            notice: 0, platform: "yqq.json", needNewCode: 1, uin: "0",
+            g_tk: 5381, g_tk_new_20200303: 5381
+          },
+          lyric: lyricReq
+        }, REF_BASE)
+      : musicu({ lyric: lyricReq });
+  return callPromise.then(function (body) {
+    var node = (body && body.lyric) || {};
+    var data = node.data || {};
+    return buildLyricAssets(
+      decodeLyricField(data.lyric),
+      decodeLyricField(data.trans)
+    );
+  });
+}
+
+function lyrics(args) {
+  var mid = String((args && args.id) || "");
+  if (!mid) return Promise.resolve({ assets: [] });
+  return loadCookies().then(function (cookies) {
+    if (!musicKey(cookies)) {
+      return fetchPlayLyricInfo(mid, true).then(function (payload) {
+        return payload.assets.length > 0 ? payload : legacyLyrics(mid);
+      }, function () {
+        return legacyLyrics(mid);
+      });
+    }
+    return fetchPlayLyricInfo(mid, false).then(function (payload) {
+      if (payload.assets.length > 0) return payload;
+      return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
+        return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
+      }, function () {
+        return legacyLyrics(mid);
+      });
+    }, function () {
+      return fetchPlayLyricInfo(mid, true).then(function (anonPayload) {
+        return anonPayload.assets.length > 0 ? anonPayload : legacyLyrics(mid);
+      }, function () {
+        return legacyLyrics(mid);
+      });
+    });
   });
 }
 
