@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const {createRequire} = require("node:module");
 const path = require("node:path");
 const vm = require("node:vm");
 const {test} = require("node:test");
@@ -115,9 +116,11 @@ test("QQ fallback matches the full recording title without changing the display 
     return {status: 200, body: JSON.stringify(body)};
   };
   const fallback = load(call);
+  const entry = require.resolve("../src/main");
+  const requireFromEntry = createRequire(entry);
   const main = {module: {exports: {}}, qplayer: {call},
-    require: id => id === "./unblock" ? fallback.module.exports : require("../src/qrc.js")};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8"), main);
+    require: id => id === "./unblock" ? fallback.module.exports : requireFromEntry(id)};
+  vm.runInNewContext(fs.readFileSync(entry, "utf8"), main);
   const handlers = main.module.exports.handlers;
   const [song] = await handlers.songDetails({ids: [mid]});
   assert.equal(song.title, "别错过");

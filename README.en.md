@@ -23,7 +23,7 @@ responsible for complying with the service terms and local law.
 | `like` | read and update the Favourites list |
 | `playlistMutation` | create/delete playlists, add/remove songs, follow/unfollow |
 | `resolveStream` | M800/M500 MP3 stream URLs, **requires login** (anonymous vkeys were restricted from 2026) |
-| `lyrics` | plain LRC, works anonymously |
+| `lyrics` | QQ Music LRC, AMLL TTML, and LRCLIB LRC without signing in |
 | `login` / `account` | QQ QR sign-in, web login (QQ/WeChat), pasted cookie |
 
 The settings page also carries a plugin-owned **source unlock** switch: when a track
@@ -88,9 +88,9 @@ exactly one `.qplug` and must not be a draft or pre-release.
 
 ## Lyrics
 
-The QQ lyrics endpoint currently returns plain LRC, which the plugin uses directly.
-`src/qrc.js` is a pure-JS decryptor for QRC-encrypted lyrics (custom S-box 3DES plus
-zlib inflate); it is currently unused and kept in reserve.
+The plugin uses track IDs to look up QQ Music lyrics and translations alongside [AMLL](https://hub.amll.dev/) TTML. It rejects unsynchronized lyrics and substantially incomplete excerpts, then ranks word timing, background vocals and duets, translation, romanization, and text length. It never mixes timelines from different sources.
+
+If neither source has usable lyrics, the plugin sends the track title, artist, album, and duration to [LRCLIB](https://lrclib.net/), without sharing QQ login information. It accepts only synchronized lyrics with matching title, artist, and album and a duration within two seconds.
 
 The package is distributed independently and is neither bundled into nor hosted by
 QPlayer. QQ Music is a trademark of its respective owner.

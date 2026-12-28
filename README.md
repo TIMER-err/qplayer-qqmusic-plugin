@@ -22,7 +22,7 @@ QPlayer 核心之外。
 | `like` | 「我喜欢」的读取与增删 |
 | `playlistMutation` | 新建/删除歌单、增删歌曲、收藏/取消收藏歌单 |
 | `resolveStream` | M800/M500 MP3 播放地址，**需要登录**（2026 起匿名 Vkey 已收紧） |
-| `lyrics` | 明文 LRC，匿名可用 |
+| `lyrics` | QQ 音乐 LRC、AMLL TTML 和 LRCLIB LRC，无需登录 |
 | `login` / `account` | QQ 扫码、网页登录（QQ/微信）、粘贴 Cookie |
 
 设置页还提供插件自有的**音源解锁**开关：官方无版权或需要会员时换源。右键「缓存歌曲」
@@ -79,7 +79,8 @@ QPLAYER_PLUGIN_SIGNING_KEY=/secure/path/publisher-private.pem ./scripts/package.
 
 ## 歌词
 
-QQ 歌词接口当前返回明文 LRC，插件直接使用明文接口。`src/qrc.js` 是 QRC 加密歌词的
-纯 JS 解密实现（自定义 S-box 3DES 与 zlib inflate），当前未启用，保留备用。
+插件按曲目 ID 查找 QQ 音乐原文和翻译，以及 [AMLL](https://hub.amll.dev/) 的 TTML。优选会排除无有效时间轴的内容和明显不完整的片段，再比较逐字时间轴、和声与对唱、翻译、音译和正文量。不混用不同来源的时间轴。
+
+两个来源都没有可用歌词时，插件才向 [LRCLIB](https://lrclib.net/) 查询。查询会发送曲名、歌手、专辑和时长，不发送 QQ 登录信息。只有曲名、歌手和专辑一致，且时长相差不超过两秒的同步歌词才会显示。
 
 本插件独立分发，不由 QPlayer 捆绑或托管。QQ 音乐为其权利人的商标。

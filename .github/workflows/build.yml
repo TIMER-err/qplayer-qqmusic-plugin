@@ -44,6 +44,8 @@ jobs:
           fi
       - name: Check JavaScript syntax
         run: find src -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Run JavaScript tests
+        run: node --test scripts/*.test.cjs
       - name: Build plugin package
         run: ./scripts/package.sh
       - name: Verify package contents

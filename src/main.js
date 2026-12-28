@@ -11,6 +11,8 @@ var STREAM_HOST = "https://ws.stream.qqmusic.qq.com/";
 var REF_SEARCH = "https://y.qq.com/portal/search.html";
 var REF_BASE = "https://y.qq.com/";
 var REF_LYRIC = "https://y.qq.com/portal/player.html";
+var AMLL_LYRICS = "https://api.amllhub.bikonoo.com/api/v1/lyrics/qq-lyrics/";
+var LRCLIB_GET = "https://lrclib.net/api/get";
 // QQ 扫码登录(网页 QQ 互联那条老登录链路,ptqrshow/ptqrlogin/oauth2.0):
 // ptqrshow 直接返回一张 PNG,二维码内容只存在于图像像素里、response header 和
 // cookie 都不会告诉你编的是什么——但这恰恰是网页版一直以来的用法,浏览器就是把
@@ -30,6 +32,7 @@ var OAUTH_AUTHORIZE = "https://graph.qq.com/oauth2.0/authorize";
 var REF_XUI = "https://xui.ptlogin2.qq.com/";
 var QQ_REDIRECT_URI = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/";
 var qrcDecrypt = require("./qrc").qrcDecrypt;
+var lyricSelection = require("./lyrics");
 // 账号自带的「我喜欢」歌单固定是 201 号目录,红心就是往它里面增删。
 var FAV_DIR_ID = 201;
 // 一次歌单详情最多取多少首:aiDissInfo 单页上限 1000,再多就分页续拉。
@@ -1497,17 +1500,106 @@ function resolveStream(args) {
   });
 }
 
+function lyricPayload(format, text, translation) {
+  if (typeof text !== "string" || !text.trim()) return { assets: [] };
+  var assets = [{ format: format, role: "original", text: text }];
+  if (typeof translation === "string" && translation.trim()) {
+    assets.push({ format: "lrc", role: "translation", text: translation });
+  }
+  return { assets: assets };
+}
+
+function fetchAmllLyrics(id) {
+  return call("http.request", {
+    url: AMLL_LYRICS + encodeURIComponent(id) + ".ttml", method: "GET", timeoutMs: 4000
+  });
+}
+
+function amllPayload(response) {
+  if (response.status === 404) return { assets: [] };
+  if (response.status !== 200) throw new Error("AMLL HTTP " + response.status);
+  return lyricPayload("ttml", response.body);
+}
+
+var lrclibResumeAt = 0;
+
+function matchLyricMetadata(left, right) {
+  function normalize(value) { return String(value || "").trim().replace(/\s+/g, " ").toLowerCase(); }
+  return normalize(left) === normalize(right);
+}
+
+function fetchLrclibLyrics(song) {
+  if (!song || Date.now() < lrclibResumeAt) return Promise.resolve({ assets: [] });
+  var artists = song.artists.map(function (artist) { return String(artist.name).trim(); });
+  var query = {
+    track_name: String(song.recordingTitle).trim(),
+    artist_name: artists.join(", "),
+    album_name: song.album ? String(song.album.name).trim() : "",
+    duration: Math.round(song.durationMs / 1000)
+  };
+  if (!query.track_name || !artists.length || artists.some(function (name) { return !name; })
+      || !query.album_name || !(query.duration >= 1 && query.duration <= 3600)) {
+    return Promise.resolve({ assets: [] });
+  }
+  return call("http.request", {
+    url: LRCLIB_GET + "?" + formEncode(query),
+    method: "GET",
+    headers: { "User-Agent": "QPlayer-QQMusic-Lyrics/1.0 (https://github.com/TIMER-err/qplayer-qqmusic-plugin)" },
+    timeoutMs: 3500
+  }).then(function (response) {
+    if (response.status === 429 || response.status === 503) {
+      var retry = headerValue(response.headers, "Retry-After");
+      var now = Date.now();
+      var delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - now;
+      if (!isFinite(delay) || delay < 0) delay = response.status === 429 ? 60000 : 1000;
+      lrclibResumeAt = Math.max(lrclibResumeAt, now + delay * (1 + Math.random() * 0.3));
+    }
+    if (response.status !== 200) return { assets: [] };
+    var item = JSON.parse(response.body);
+    if (!item || item.instrumental || !matchLyricMetadata(item.trackName, query.track_name)
+        || !matchLyricMetadata(item.artistName, query.artist_name)
+        || !matchLyricMetadata(item.albumName, query.album_name)
+        || !(Math.abs(Number(item.duration) - query.duration) <= 2)) return { assets: [] };
+    return lyricPayload("lrc", item.syncedLyrics);
+  });
+}
+
 function lyrics(args) {
   var mid = String(args.id || "");
   if (!mid) return Promise.resolve({ assets: [] });
-  // 明文 LRC(匿名可用)。QQ 的 QRC 解密结果也只是普通 LRC 的 XML 壳,无逐字时间轴。
-  return httpGetJson(SEARCH_HOST + "/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid="
+  var details;
+  function trackDetails() {
+    if (!details) {
+      details = songDetails({ ids: [mid] }, true).then(function (songs) {
+        return songs.find(function (song) { return song.id === mid; });
+      });
+    }
+    return details;
+  }
+  var provider = httpGetJson(SEARCH_HOST + "/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid="
       + encodeURIComponent(mid) + "&format=json&nobase64=1&g_tk=5381",
       REF_LYRIC, UA_MOBILE).then(function (body) {
-    var raw = body.lyric || "";
-    if (!raw) return { assets: [] };
-    return { assets: [{ format: "lrc", role: "original", text: raw }] };
+    return lyricPayload("lrc", body.lyric, body.trans);
   });
+  var amll = fetchAmllLyrics(mid).then(function (response) {
+    if (response.status !== 404 || /^\d+$/.test(mid)) return amllPayload(response);
+    var id = numericIds[mid];
+    var resolved = id ? Promise.resolve(id) : trackDetails().then(function () { return numericIds[mid]; });
+    return resolved.then(function (numericId) {
+      return numericId ? fetchAmllLyrics(numericId).then(amllPayload) : { assets: [] };
+    });
+  });
+  function fallback(error) {
+    return trackDetails().then(fetchLrclibLyrics).then(function (payload) {
+      return lyricSelection.select([payload]);
+    }, function () { return { assets: [] }; }).then(function (selected) {
+      if (error && !selected.assets.length) throw error;
+      return selected;
+    });
+  }
+  return lyricSelection.resolve(amll, provider).then(function (selected) {
+    return selected.assets.length ? selected : fallback();
+  }, fallback);
 }
 
 function account() {
