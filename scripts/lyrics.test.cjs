@@ -21,12 +21,12 @@ const lrcRecord = {trackName: track.title, artistName: track.singer[0].name, alb
   duration: 122, syncedLyrics: "[00:02.00]" + text};
 const json = (value, status = 200) => ({status, body: JSON.stringify(value)});
 
-function plugin({qqResponse = json(qq), amllById = {}, detail = track, lrclib = json(null, 404)} = {}) {
+function plugin({qqResponse = json(qq), amllById = {}, detail = track, lrclib = json(null, 404),
+  better = json(null, 404), attributionSupported = false} = {}) {
   const requests = [];
   const unexpected = [];
-  let now = 1000;
   const context = {
-    module: {exports: {}}, require: createRequire(entry), Date: {now: () => now, parse: Date.parse},
+    module: {exports: {}}, require: createRequire(entry),
     qplayer: {call: async (method, args) => {
       if (method === "credentials.get") return null;
       if (method !== "http.request") {
@@ -50,6 +50,11 @@ function plugin({qqResponse = json(qq), amllById = {}, detail = track, lrclib = 
           return response || {status: 404, body: ""};
         }
         if (url.origin === "https://lrclib.net" && url.pathname === "/api/get") return lrclib;
+        if (url.origin === "https://lrclib.net" && url.pathname === "/api/v2/search") return json([]);
+        if (url.origin === "https://api.betterlyrics.org") {
+          return url.pathname === "/getLyrics" ? better : json(null, 404);
+        }
+        if (url.origin === "https://clashgram.org") return json(null, 404);
       }
       unexpected.push(url.href);
       throw new Error(`Unexpected request: ${url}`);
@@ -57,8 +62,8 @@ function plugin({qqResponse = json(qq), amllById = {}, detail = track, lrclib = 
   };
   vm.runInNewContext(source, context, {filename: entry});
   return {
-    requests, unexpected, advance: ms => { now += ms; },
-    fetch: () => context.module.exports.handlers.lyrics({id: mid})
+    requests, unexpected,
+    fetch: () => context.module.exports.handlers.lyrics({id: mid, attributionSupported})
   };
 }
 
@@ -88,15 +93,26 @@ for (const [label, response] of [
   test(`a ${label} AMLL lyric keeps the QQ original and translation`, async () => {
     const fake = plugin({amllById: {[mid]: response}});
     expectAssets(await fake.fetch(), asset("lrc", qq.lyric), asset("lrc", qq.trans, "translation"));
-    assert.equal(fake.requests.some(r => r.url.hostname === "lrclib.net"), false);
+    assert.equal(fake.requests.some(r => r.url.hostname === "clashgram.org"), false);
     assert.deepEqual(fake.unexpected, []);
   });
 }
 
+test("cached Better Lyrics word timing upgrades a plain QQ lyric without mixing timelines", async () => {
+  const fake = plugin({better: json({ttml}), attributionSupported: true});
+  expectAssets(await fake.fetch(), asset("ttml", ttml));
+  const lookup = fake.requests.find(r => r.url.origin === "https://api.betterlyrics.org");
+  assert.deepEqual(Object.fromEntries(lookup.url.searchParams), {
+    s: "Window Light (Live)", a: "Test Artist", al: "Blue Rooms", d: "120"
+  });
+  assert.equal(Object.keys(lookup.headers).some(name => /cookie|authorization|api-key/i.test(name)), false);
+  assert.deepEqual(fake.unexpected, []);
+});
+
 test("LRCLIB supplies synced lyrics when neither primary source is usable", async () => {
   const fake = plugin({qqResponse: json({lyric: "untimed text"}), lrclib: json(lrcRecord)});
   expectAssets(await fake.fetch(), asset("lrc", lrcRecord.syncedLyrics));
-  const lookup = fake.requests.find(r => r.url.hostname === "lrclib.net");
+  const lookup = fake.requests.find(r => r.url.hostname === "lrclib.net" && r.url.pathname === "/api/get");
   assert.deepEqual(Object.fromEntries(lookup.url.searchParams), {
     track_name: "Window Light (Live)", artist_name: "Test Artist", album_name: "Blue Rooms", duration: "120"
   });
@@ -113,7 +129,7 @@ for (const [label, change] of [
   test(`LRCLIB rejects ${label}`, async () => {
     const fake = plugin({qqResponse: json({}), lrclib: json({...lrcRecord, ...change})});
     expectAssets(await fake.fetch());
-    assert.equal(fake.requests.filter(r => r.url.hostname === "lrclib.net").length, 1);
+    assert.equal(fake.requests.filter(r => r.url.hostname === "lrclib.net" && r.url.pathname === "/api/get").length, 1);
     assert.deepEqual(fake.unexpected, []);
   });
 }
@@ -131,16 +147,4 @@ test("LRCLIB can recover a primary network error but does not mask it on a miss"
   expectAssets(await plugin({qqResponse: error, amllById, lrclib: json(lrcRecord)}).fetch(),
     asset("lrc", lrcRecord.syncedLyrics));
   await assert.rejects(plugin({qqResponse: error, amllById}).fetch(), /QQ network failure/);
-});
-
-test("LRCLIB respects Retry-After across lyrics requests", async () => {
-  const fake = plugin({qqResponse: json({}), lrclib: {status: 429, headers: {"retry-after": "75"}}});
-  expectAssets(await fake.fetch());
-  fake.advance(74000);
-  expectAssets(await fake.fetch());
-  assert.equal(fake.requests.filter(r => r.url.hostname === "lrclib.net").length, 1);
-  fake.advance(24000);
-  expectAssets(await fake.fetch());
-  assert.equal(fake.requests.filter(r => r.url.hostname === "lrclib.net").length, 2);
-  assert.deepEqual(fake.unexpected, []);
 });

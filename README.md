@@ -22,7 +22,7 @@ QPlayer 核心之外。
 | `like` | 「我喜欢」的读取与增删 |
 | `playlistMutation` | 新建/删除歌单、增删歌曲、收藏/取消收藏歌单 |
 | `resolveStream` | M800/M500 MP3 播放地址，**需要登录**（2026 起匿名 Vkey 已收紧） |
-| `lyrics` | QQ 音乐 LRC、AMLL TTML 和 LRCLIB LRC，无需登录 |
+| `lyrics` | QQ 音乐、AMLL 和公开补查来源，无需登录 |
 | `login` / `account` | QQ 扫码、网页登录（QQ/微信）、粘贴 Cookie |
 
 设置页还提供插件自有的**音源解锁**开关：官方无版权或需要会员时换源。右键「缓存歌曲」
@@ -81,6 +81,6 @@ QPLAYER_PLUGIN_SIGNING_KEY=/secure/path/publisher-private.pem ./scripts/package.
 
 插件按曲目 ID 查找 QQ 音乐原文和翻译，以及 [AMLL](https://hub.amll.dev/) 的 TTML。优选会排除无有效时间轴的内容和明显不完整的片段，再比较逐字时间轴、和声与对唱、翻译、音译和正文量。不混用不同来源的时间轴。
 
-两个来源都没有可用歌词时，插件才向 [LRCLIB](https://lrclib.net/) 查询。查询会发送曲名、歌手、专辑和时长，不发送 QQ 登录信息。只有曲名、歌手和专辑一致，且时长相差不超过两秒的同步歌词才会显示。
+已有来源没有歌词或缺少逐字时间轴时，插件用曲名、歌手、专辑和时长向 [LRCLIB](https://lrclib.net/)、[Better Lyrics](https://docs.betterlyrics.org/) 和 [Lastwave Lyrics](https://clashgram.org/) 补查，不发送登录信息。Better Lyrics 的 TTML 可免密钥读取缓存；Lastwave Lyrics 只在能展示来源链接的 QPlayer 版本中启用。
 
 本插件独立分发，不由 QPlayer 捆绑或托管。QQ 音乐为其权利人的商标。

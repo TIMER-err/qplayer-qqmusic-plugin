@@ -151,31 +151,51 @@ function better(left, right) {
   return false;
 }
 
-function select(payloads) {
-  var candidates = [], longest = 0;
-  payloads.forEach(function (payload) {
-    var value = inspect(payload);
-    if (!value) return;
-    candidates.push({payload: payload, quality: value});
-    longest = Math.max(longest, value.characters);
-  });
-  var best = null;
-  candidates.forEach(function (candidate) {
-    if (candidate.quality.characters < longest * MIN_TEXT_COVERAGE) return;
-    if (!best || better(candidate.quality, best.quality)) best = candidate;
-  });
-  return best ? best.payload : {assets: []};
+function candidate(payload) {
+  var value = inspect(payload);
+  return value && {payload: payload, quality: value};
 }
 
-function resolve(amll, provider) {
+function pick(candidates) {
+  var longest = 0, best = null;
+  candidates.forEach(function (item) {
+    if (item) longest = Math.max(longest, item.quality.characters);
+  });
+  candidates.forEach(function (item) {
+    if (!item || item.quality.characters < longest * MIN_TEXT_COVERAGE) return;
+    if (!best || better(item.quality, best.quality)) best = item;
+  });
+  return best;
+}
+
+function resolve(amll, provider, supplement) {
   function settle(promise) {
     return promise.then(function (payload) { return {ok: true, payload: payload}; },
       function (error) { return {ok: false, error: error}; });
   }
   return Promise.all([settle(amll), settle(provider)]).then(function (results) {
-    if (!results[0].ok && !results[1].ok) throw results[1].error;
-    return select([results[0].payload, results[1].payload]);
+    var candidates = [results[0].payload, results[1].payload].map(candidate);
+    var primary = pick(candidates);
+    function result(best) {
+      if (best) return best.payload;
+      if (!results[0].ok && !results[1].ok) throw results[1].error;
+      return {assets: []};
+    }
+    if (!supplement || (primary && primary.quality.wordCharacters >= primary.quality.characters * MIN_TEXT_COVERAGE)) {
+      return result(primary);
+    }
+    return supplement().then(function (extra) {
+      if (!extra.length) return result(primary);
+      var choices = candidates.concat(extra.map(candidate));
+      var best = pick(choices);
+      if (best && best.payload.attribution) {
+        var fallback = pick(choices.filter(function (item) { return item && !item.payload.attribution; }));
+        if (fallback) return {assets: best.payload.assets, attribution: best.payload.attribution,
+          fallbackAssets: fallback.payload.assets};
+      }
+      return result(best);
+    });
   });
 }
 
-module.exports = {select: select, resolve: resolve};
+module.exports = {resolve: resolve};
